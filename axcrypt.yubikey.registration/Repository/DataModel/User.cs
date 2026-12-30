@@ -3,7 +3,7 @@
 namespace axcrypt.yubikey.registration.Repository.DataModel
 {
     [Table("User")]
-    public class UserDAO : BaseDAO
+    public class User : BaseDAO
     {
         [Column("useremail")]
         public string UserEmail { get; set; } = string.Empty;

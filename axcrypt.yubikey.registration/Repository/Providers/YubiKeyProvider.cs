@@ -4,6 +4,7 @@ using axcrypt.yubikey.registration.Repository.Providers.Interface;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.VisualBasic;
 using System.Buffers.Text;
+using System.Text.Json;
 
 namespace axcrypt.yubikey.registration.Repository.Providers
 {
@@ -31,7 +32,7 @@ namespace axcrypt.yubikey.registration.Repository.Providers
         {
             string normalised = userEmail.Trim().ToLowerInvariant();
 
-            PrivateSubscriptionDAO? latest = await _context.PrivateSubscriptions
+            PrivateSubscription? latest = await _context.PrivateSubscriptions
                 .AsNoTracking()
                 .Where(x => x.Email == normalised && x.Deleted == null)
                 .OrderByDescending(x => x.ExpirationTimeUtc)
@@ -42,7 +43,7 @@ namespace axcrypt.yubikey.registration.Repository.Providers
 
         public Task<List<byte[]>> GetCredentialIdsAsync(long userId, CancellationToken cancellationToken = default)
         {
-            return _context.UserYubiKeyCredentials
+            return _context.FIDOAuthenticators
                 .AsNoTracking()
                 .Where(x => x.UserId == userId && x.Deleted == null)
                 .Select(x => x.CredentialId)
@@ -51,12 +52,12 @@ namespace axcrypt.yubikey.registration.Repository.Providers
 
         public Task<bool> CredentialIdExistsAsync(byte[] credentialId, CancellationToken cancellationToken = default)
         {
-            return _context.UserYubiKeyCredentials
+            return _context.FIDOAuthenticators
                 .AnyAsync(x => x.CredentialId == credentialId, cancellationToken);
         }
 
         // Matched by email as the DB API does; userid can still be the old user's after an email change.
-        public Task<UserAccountsDAO?> GetPassphraseRecordAsync(string userEmail, string thumbprint, CancellationToken cancellationToken = default)
+        public Task<UserAccounts?> GetPassphraseRecordAsync(string userEmail, string thumbprint, CancellationToken cancellationToken = default)
         {
             string normalised = userEmail.Trim().ToLowerInvariant();
 
@@ -68,44 +69,40 @@ namespace axcrypt.yubikey.registration.Repository.Providers
                 .FirstOrDefaultAsync(cancellationToken);
         }
 
-        public Task<List<string>> GetPrivateKeyCredentialIdsAsync(string userEmail, CancellationToken cancellationToken = default)
+        public async Task<List<string>> GetPrivateKeyCredentialIdsAsync(string userEmail, CancellationToken cancellationToken = default)
         {
-            string normalised = userEmail.Trim().ToLowerInvariant();
+            long userId = await _accountWebRepo.GetUserIdAsync(userEmail, cancellationToken);
 
-            return _context.UserAccounts
+            return _context.FIDOAuthenticators
                 .AsNoTracking()
-                .Where(x => x.User!.ToLower() == normalised && x.CredentialId != null && x.PrivateKey != null && x.Deleted == null)
-                .Select(x => x.CredentialId!)
+                .Where(x => x.UserId == userId && x.CredentialId != null && x.PrivateKey != null && x.Deleted == null)
+                .Select(x => System.Buffers.Text.Base64Url.EncodeToString(x.CredentialId!))
                 .Distinct()
-                .ToListAsync(cancellationToken);
+                .ToList();
         }
 
-        public Task<UserAccountsDAO?> GetPrivateKeyRecordAsync(string userEmail, string credentialId, CancellationToken cancellationToken = default)
-        {
-            string normalised = userEmail.Trim().ToLowerInvariant();
+        public async Task<FIDOAuthenticator?> GetPrivateKeyRecordAsync(string userEmail, string credentialId, CancellationToken cancellationToken = default)
+        { 
+            long userId = await _accountWebRepo.GetUserIdAsync(userEmail, cancellationToken);
 
-            return _context.UserAccounts
+            return _context.FIDOAuthenticators
                 .AsNoTracking()
-                .Where(x => x.User!.ToLower() == normalised && x.CredentialId == credentialId && x.PrivateKey != null && x.Deleted == null)
+                .Where(x => x.UserId == userId && x.CredentialId != null && x.PrivateKey != null && x.Deleted == null)
                 .OrderByDescending(x => x.Created)
                 .ThenByDescending(x => x.Id)
-                .FirstOrDefaultAsync(cancellationToken);
+                .FirstOrDefault();
         }
 
         // One save, so the security key and its private key record are stored together or not at all.
-        public Task<bool> AddCredentialAsync(UserYubiKeyCredentialDAO credential, UserAccountsDAO? privateKeyRecord, CancellationToken cancellationToken = default)
+        public Task<bool> AddCredentialAsync(FIDOAuthenticator credential, CancellationToken cancellationToken = default)
         {
-            if (privateKeyRecord != null)
-            {
-                _context.UserAccounts.Add(privateKeyRecord);
-            }
 
-            return AddAndSaveAsync(_context.UserYubiKeyCredentials, credential, cancellationToken);
+            return AddAndSaveAsync(_context.FIDOAuthenticators, credential, cancellationToken);
         }
 
-        public Task<List<UserYubiKeyCredentialDAO>> GetActiveCredentialsAsync(long userId, CancellationToken cancellationToken = default)
+        public Task<List<FIDOAuthenticator>> GetActiveCredentialsAsync(long userId, CancellationToken cancellationToken = default)
         {
-            return _context.UserYubiKeyCredentials
+            return _context.FIDOAuthenticators
                 .AsNoTracking()
                 .Where(x => x.UserId == userId && x.Deleted == null)
                 .OrderBy(x => x.Created)
@@ -113,36 +110,36 @@ namespace axcrypt.yubikey.registration.Repository.Providers
         }
 
         // Matching on userId too stops one user from changing another user's key.
-        public Task<UserYubiKeyCredentialDAO?> GetActiveCredentialAsync(long userId, int keyId, CancellationToken cancellationToken = default)
+        public Task<FIDOAuthenticator?> GetActiveCredentialAsync(long userId, int keyId, CancellationToken cancellationToken = default)
         {
-            return _context.UserYubiKeyCredentials
+            return _context.FIDOAuthenticators
                 .AsNoTracking()
                 .FirstOrDefaultAsync(x => x.Id == keyId && x.UserId == userId && x.Deleted == null, cancellationToken);
         }
 
-        public Task<UserYubiKeyCredentialDAO?> GetActiveCredentialAsync(long userId, byte[] credentialId, CancellationToken cancellationToken = default)
+        public Task<FIDOAuthenticator?> GetActiveCredentialAsync(long userId, byte[] credentialId, CancellationToken cancellationToken = default)
         {
-            return _context.UserYubiKeyCredentials
+            return _context.FIDOAuthenticators
                 .AsNoTracking()
                 .FirstOrDefaultAsync(x => x.CredentialId == credentialId && x.UserId == userId && x.Deleted == null, cancellationToken);
         }
 
-        public Task<bool> UpdateCredentialAsync(UserYubiKeyCredentialDAO credential, CancellationToken cancellationToken = default)
+        public Task<bool> UpdateCredentialAsync(FIDOAuthenticator credential, CancellationToken cancellationToken = default)
         {
-            return UpdateAndSaveAsync(_context.UserYubiKeyCredentials, credential, cancellationToken);
+            return UpdateAndSaveAsync(_context.FIDOAuthenticators, credential, cancellationToken);
         }
 
-        public async Task<bool> DeleteCredentialAsync(UserYubiKeyCredentialDAO credential, string userEmail, CancellationToken cancellationToken = default)
+        public async Task<bool> DeleteCredentialAsync(FIDOAuthenticator credential, string userEmail, CancellationToken cancellationToken = default)
         {
             string normalised = userEmail.Trim().ToLowerInvariant();
             string credentialId = Base64Url.EncodeToString(credential.CredentialId);
 
-            List<UserAccountsDAO> privateKeyRecords = await _context.UserAccounts
+            List<UserAccounts> privateKeyRecords = await _context.UserAccounts
                 .Where(x => x.User!.ToLower() == normalised && x.CredentialId == credentialId && x.Deleted == null)
                 .ToListAsync(cancellationToken);
 
             DateTime now = DateTime.UtcNow;
-            foreach (UserAccountsDAO record in privateKeyRecords)
+            foreach (UserAccounts record in privateKeyRecords)
             {
                 record.Deleted = now;
                 record.Updated = now;
@@ -150,7 +147,7 @@ namespace axcrypt.yubikey.registration.Repository.Providers
 
             credential.Deleted = now;
             credential.Updated = now;
-            return await UpdateAndSaveAsync(_context.UserYubiKeyCredentials, credential, cancellationToken);
+            return await UpdateAndSaveAsync(_context.FIDOAuthenticators, credential, cancellationToken);
         }
 
         private async Task<bool> AddAndSaveAsync<TEntity>(DbSet<TEntity> set, TEntity entity, CancellationToken cancellationToken)
@@ -186,6 +183,11 @@ namespace axcrypt.yubikey.registration.Repository.Providers
         public Task<long> GetUserIdAsync(string userEmail, CancellationToken cancellationToken = default)
         {
             return _accountWebRepo.GetUserIdAsync(userEmail, cancellationToken);
+        }
+
+        public Task<JsonElement> GetAccountAsync(FIDOAuthenticator authenticator, string userEmail, CancellationToken cancellationToken = default)
+        {
+            return _accountWebRepo.GetAccountAsync(authenticator, userEmail, cancellationToken);
         }
     }
 }

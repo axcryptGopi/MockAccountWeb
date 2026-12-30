@@ -138,31 +138,21 @@ namespace axcrypt.yubikey.registration.Services.Implementations
                 _logger.LogWarning("Encrypted private key sent for a security key without PRF, user {UserId}", userId);
                 return RegistrationResult.Invalid;
             }
-
-            UserAccountsDAO? privateKeyRecord = null;
-            if (hasEncryptedPrivateKey)
-            {
-                privateKeyRecord = await CreatePrivateKeyRecordAsync(request, credential.Id, cancellationToken);
-                if (privateKeyRecord == null)
-                {
-                    _logger.LogWarning("User {UserId} has no key pair {Thumbprint} to save a security key private key for", userId, request.AccountKey!.Thumbprint);
-                    return RegistrationResult.Invalid;
-                }
-            }
-
-            bool saved = await _yubiKeyProvider.AddCredentialAsync(new UserYubiKeyCredentialDAO
+            bool saved = await _yubiKeyProvider.AddCredentialAsync(new FIDOAuthenticator
             {
                 UserId = userId,
+                TypeId = FIDOAuthenticatorTypeId.YubiKey, // The approved list has only YubiKeys.
                 CredentialId = credential.Id,
                 PublicKey = credential.PublicKey,
                 SignCount = credential.SignCount,
                 AaGuid = credential.AaGuid,
                 DeviceName = request.DeviceName.Trim(),
-                PrfEnabled = prfEnabled,
                 PrfSalt = prfEnabled ? originalOptions.Extensions?.PRF?.Eval?.First : null,
+                
+                PrivateKey = Convert.FromBase64String(request.AccountKey?.KeyPair!.PrivateEncryptedPem!),
                 Transports = TransportNames(credential.Transports),
                 Created = DateTime.UtcNow
-            }, privateKeyRecord, cancellationToken);
+            }, cancellationToken);
 
             if (!saved)
             {
@@ -179,34 +169,6 @@ namespace axcrypt.yubikey.registration.Services.Implementations
             return transports is { Length: > 0 }
                 ? string.Join(",", transports.Distinct().Select(transport => JsonSerializer.Serialize(transport).Trim('"')))
                 : null;
-        }
-
-        // The same record the DB API saves for Account: a copy of the passphrase record, which proves the key pair
-        // belongs to this user, with the private key encrypted with the security key's PRF output instead.
-        private async Task<UserAccountsDAO?> CreatePrivateKeyRecordAsync(RegisterCompleteRequest request, byte[] credentialId, CancellationToken cancellationToken)
-        {
-            UserAccountsDAO? passphraseRecord = await _yubiKeyProvider.GetPassphraseRecordAsync(request.UserEmail, request.AccountKey!.Thumbprint!.Trim(), cancellationToken);
-            if (passphraseRecord == null)
-            {
-                return null;
-            }
-
-            DateTime now = DateTime.UtcNow;
-            return new UserAccountsDAO
-            {
-                User = passphraseRecord.User,
-                UserId = passphraseRecord.UserId,
-                SubscriptionLevel = passphraseRecord.SubscriptionLevel,
-                AccountStatus = passphraseRecord.AccountStatus,
-                Signature = passphraseRecord.Signature,
-                Thumbprint = passphraseRecord.Thumbprint,
-                KeypairStatus = passphraseRecord.KeypairStatus,
-                PublicKey = passphraseRecord.PublicKey,
-                PrivateKey = Convert.FromBase64String(request.AccountKey.KeyPair!.PrivateEncryptedPem!),
-                CredentialId = System.Buffers.Text.Base64Url.EncodeToString(credentialId),
-                Created = now,
-                Updated = now
-            };
         }
 
         // The key signs this, unlike clientExtensionResults which only the app reports.
@@ -233,15 +195,15 @@ namespace axcrypt.yubikey.registration.Services.Implementations
 
         public async Task<string?> GenerateLoginOptionsAsync(long userId, string userEmail, CancellationToken cancellationToken = default)
         {
-            List<UserYubiKeyCredentialDAO> credentials = await _yubiKeyProvider.GetActiveCredentialsAsync(userId, cancellationToken);
+            List<FIDOAuthenticator> credentials = await _yubiKeyProvider.GetActiveCredentialsAsync(userId, cancellationToken);
             List<string> privateKeyCredentialIds = await _yubiKeyProvider.GetPrivateKeyCredentialIdsAsync(userEmail, cancellationToken);
 
             List<PublicKeyCredentialDescriptor> allowedCredentials = new List<PublicKeyCredentialDescriptor>();
             JsonObject saltsByCredential = new JsonObject();
-            foreach (UserYubiKeyCredentialDAO credential in credentials)
+            foreach (FIDOAuthenticator credential in credentials)
             {
                 string credentialId = System.Buffers.Text.Base64Url.EncodeToString(credential.CredentialId);
-                if (!credential.PrfEnabled || credential.PrfSalt == null || !privateKeyCredentialIds.Contains(credentialId))
+                if (credential.PrfSalt == null || credential.PrivateKey == null || !privateKeyCredentialIds.Contains(credentialId))
                 {
                     continue;
                 }
@@ -278,7 +240,7 @@ namespace axcrypt.yubikey.registration.Services.Implementations
 
             _cache.Remove(LoginCacheKey(userId));
 
-            UserYubiKeyCredentialDAO? credential = await _yubiKeyProvider.GetActiveCredentialAsync(userId, request.Assertion.RawId, cancellationToken);
+            FIDOAuthenticator? credential = await _yubiKeyProvider.GetActiveCredentialAsync(userId, request.Assertion.RawId, cancellationToken);
             if (credential == null)
             {
                 return null;
@@ -306,14 +268,14 @@ namespace axcrypt.yubikey.registration.Services.Implementations
             }
 
             string credentialId = System.Buffers.Text.Base64Url.EncodeToString(credential.CredentialId);
-            UserAccountsDAO? privateKeyRecord = await _yubiKeyProvider.GetPrivateKeyRecordAsync(request.UserEmail, credentialId, cancellationToken);
-            if (privateKeyRecord?.PrivateKey == null)
+            FIDOAuthenticator? authenticator = await _yubiKeyProvider.GetPrivateKeyRecordAsync(request.UserEmail, credentialId, cancellationToken);
+            if (credential.PrivateKey == null || authenticator == null)
             {
                 _logger.LogWarning("User {UserId} has no private key record for the security key", userId);
                 return null;
             }
 
-            JsonElement account = await _accountSiteClient.GetAccountAsync(request.UserEmail, privateKeyRecord.Thumbprint, cancellationToken);
+            JsonElement account = await _yubiKeyProvider.GetAccountAsync(authenticator, request.UserEmail, cancellationToken);
 
             DateTime now = DateTime.UtcNow;
             credential.SignCount = result.SignCount;
@@ -327,36 +289,36 @@ namespace axcrypt.yubikey.registration.Services.Implementations
             return new LoginCompleteResponse
             {
                 CredentialId = credentialId,
-                AccountKey = CreateAccountKeyResponse(privateKeyRecord, privateKeyRecord.PrivateKey),
+                AccountKey = CreateAccountKeyResponse(authenticator, request.UserEmail, credential.PrivateKey),
                 Account = account
             };
         }
 
-        private static AccountKeyResponse CreateAccountKeyResponse(UserAccountsDAO record, byte[] privateKey)
+        private static AccountKeyResponse CreateAccountKeyResponse(FIDOAuthenticator record, string userEmail, byte[] privateKey)
         {
             return new AccountKeyResponse
             {
-                User = record.User ?? string.Empty,
-                Thumbprint = record.Thumbprint,
+                User = userEmail ?? string.Empty,
+                Thumbprint = "",
                 KeyPair = new KeyPairResponse
                 {
-                    PublicPem = record.PublicKey,
+                    PublicPem = Convert.ToBase64String(record.PublicKey),
                     PrivateEncryptedPem = Convert.ToBase64String(privateKey)
                 },
                 Timestamp = record.Created,
-                Status = record.KeypairStatus
+                Status = 1,
             };
         }
 
         public async Task<List<SecurityKeySignInResponse>> GetSignInKeysAsync(long userId, string userEmail, CancellationToken cancellationToken = default)
         {
             string rpId = _fido2.GetAssertionOptions(new GetAssertionOptionsParams()).RpId!;
-            List<UserYubiKeyCredentialDAO> credentials = await _yubiKeyProvider.GetActiveCredentialsAsync(userId, cancellationToken);
+            List<FIDOAuthenticator> credentials = await _yubiKeyProvider.GetActiveCredentialsAsync(userId, cancellationToken);
             List<SecurityKeySignInResponse> keys = new List<SecurityKeySignInResponse>();
-            foreach (UserYubiKeyCredentialDAO credential in credentials.Where(c => c.PrfEnabled && c.PrfSalt != null))
+            foreach (FIDOAuthenticator credential in credentials.Where(c => c.PrfSalt != null && c.PrivateKey != null))
             {
-                UserAccountsDAO? record = await _yubiKeyProvider.GetPrivateKeyRecordAsync(userEmail, System.Buffers.Text.Base64Url.EncodeToString(credential.CredentialId), cancellationToken);
-                if (record?.PrivateKey == null)
+                FIDOAuthenticator? record = await _yubiKeyProvider.GetPrivateKeyRecordAsync(userEmail, System.Buffers.Text.Base64Url.EncodeToString(credential.CredentialId), cancellationToken);
+                if (record == null)
                 {
                     continue;
                 }
@@ -366,7 +328,7 @@ namespace axcrypt.yubikey.registration.Services.Implementations
                     RpId = rpId,
                     CredentialId = credential.CredentialId,
                     PrfSalt = credential.PrfSalt!,
-                    AccountKey = CreateAccountKeyResponse(record, record.PrivateKey)
+                    AccountKey = CreateAccountKeyResponse(record, userEmail, credential.PrivateKey!)
                 });
             }
 
@@ -375,13 +337,13 @@ namespace axcrypt.yubikey.registration.Services.Implementations
 
         public async Task<List<SecurityKeyResponse>> GetKeysAsync(long userId, CancellationToken cancellationToken = default)
         {
-            List<UserYubiKeyCredentialDAO> keys = await _yubiKeyProvider.GetActiveCredentialsAsync(userId, cancellationToken);
+            List<FIDOAuthenticator> keys = await _yubiKeyProvider.GetActiveCredentialsAsync(userId, cancellationToken);
 
             return keys.Select(x => new SecurityKeyResponse
             {
                 Id = x.Id,
                 CredentialId = System.Buffers.Text.Base64Url.EncodeToString(x.CredentialId),
-                Name = x.DeviceName ?? string.Empty,
+                Name = x.DeviceName,
                 Model = _approvedSecurityKeys.GetModelName(x.AaGuid),
                 AddedUtc = x.Created,
                 LastUsedUtc = x.LastUsedAt,
@@ -391,7 +353,7 @@ namespace axcrypt.yubikey.registration.Services.Implementations
 
         public async Task<bool> RenameKeyAsync(long userId, int keyId, string deviceName, CancellationToken cancellationToken = default)
         {
-            UserYubiKeyCredentialDAO? key = await _yubiKeyProvider.GetActiveCredentialAsync(userId, keyId, cancellationToken);
+            FIDOAuthenticator? key = await _yubiKeyProvider.GetActiveCredentialAsync(userId, keyId, cancellationToken);
             if (key == null)
             {
                 return false;
@@ -404,7 +366,7 @@ namespace axcrypt.yubikey.registration.Services.Implementations
 
         public async Task<bool> RemoveKeyAsync(long userId, int keyId, string userEmail, CancellationToken cancellationToken = default)
         {
-            UserYubiKeyCredentialDAO? key = await _yubiKeyProvider.GetActiveCredentialAsync(userId, keyId, cancellationToken);
+            FIDOAuthenticator? key = await _yubiKeyProvider.GetActiveCredentialAsync(userId, keyId, cancellationToken);
             if (key == null)
             {
                 return false;

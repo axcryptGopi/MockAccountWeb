@@ -9,6 +9,9 @@ BEGIN
     DELETE FROM "UserAccounts" WHERE "user" = 'yubikey.test@example.com';
     DELETE FROM "UserInfo" WHERE userid = ANY(fake_ids);
     DELETE FROM "UserAccountActivity" WHERE userid = ANY(fake_ids);
+    IF to_regclass('"FIDOAuthenticator"') IS NOT NULL THEN
+        DELETE FROM "FIDOAuthenticator" WHERE userid = ANY(fake_ids);
+    END IF;
     IF to_regclass('"UserYubiKeyCredential"') IS NOT NULL THEN
         DELETE FROM "UserYubiKeyCredential" WHERE userid = ANY(fake_ids);
     END IF;

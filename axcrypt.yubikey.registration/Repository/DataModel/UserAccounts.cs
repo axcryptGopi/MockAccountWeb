@@ -4,7 +4,7 @@ namespace axcrypt.yubikey.registration.Repository.DataModel
 {
     // The account key table, owned by the AxCrypt DB API. Must stay in step with UserAccountsDAO there.
     [Table("UserAccounts")]
-    public class UserAccountsDAO
+    public class UserAccounts
     {
         [Column("id")]
         public int Id { get; set; }

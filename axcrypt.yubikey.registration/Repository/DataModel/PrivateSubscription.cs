@@ -3,7 +3,7 @@ using System.ComponentModel.DataAnnotations.Schema;
 namespace axcrypt.yubikey.registration.Repository.DataModel
 {
     [Table("PrivateSubscription")]
-    public class PrivateSubscriptionDAO : BaseDAO
+    public class PrivateSubscription : BaseDAO
     {
         [Column("email")]
         public string Email { get; set; } = string.Empty;
