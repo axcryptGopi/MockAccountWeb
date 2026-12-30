@@ -1,0 +1,12 @@
+@axcrypt.yubikey.registration_HostAddress = http://localhost:5229
+@apiKey = set-your-local-api-key
+
+POST {{axcrypt.yubikey.registration_HostAddress}}/api/yubikey/list
+APIKey: {{apiKey}}
+Content-Type: application/json
+
+{
+  "userEmail": "user@example.com"
+}
+
+###
