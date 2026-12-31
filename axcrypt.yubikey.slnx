@@ -1,3 +1,4 @@
 <Solution>
   <Project Path="axcrypt.yubikey.registration/axcrypt.yubikey.registration.csproj" />
+  <Project Path="Fido2AuthService/Fido2AuthService.csproj" />
 </Solution>

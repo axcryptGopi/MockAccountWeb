@@ -1,4 +1,4 @@
-﻿using axcrypt.yubikey.registration.Repository.Context;
+﻿using AxCrypt.Authenticator.Fido2.Context;
 using Microsoft.EntityFrameworkCore;
 
 namespace axcrypt.yubikey.registration.Utility
@@ -9,17 +9,22 @@ namespace axcrypt.yubikey.registration.Utility
             this IServiceCollection services, IConfiguration configuration)
         {
             string connectionString =
-                configuration.GetConnectionString("YubiKeyDb")
-                ?? throw new InvalidOperationException("Connection string 'YubiKeyDb' is missing.");
+                configuration.GetConnectionString("Fido2AuthDb")
+                ?? throw new InvalidOperationException("Connection string 'Fido2AuthDb' is missing.");
 
-            services.AddDbContextPool<AppDBContext>(options =>
-                options.UseNpgsql(connectionString, npgsql =>
-                    npgsql.EnableRetryOnFailure(
-                        maxRetryCount: 3,
-                        maxRetryDelay: TimeSpan.FromSeconds(2),
-                        errorCodesToAdd: null)));
+            // No migrations: the tables are changed by hand, and the library's Models must match them.
+            services.AddDbContextPool<Fido2AuthDbContext>(options => UseAppNpgsql(options, connectionString));
 
             return services;
+        }
+
+        private static void UseAppNpgsql(DbContextOptionsBuilder options, string connectionString)
+        {
+            options.UseNpgsql(connectionString, npgsql =>
+                npgsql.EnableRetryOnFailure(
+                    maxRetryCount: 3,
+                    maxRetryDelay: TimeSpan.FromSeconds(2),
+                    errorCodesToAdd: null));
         }
     }
 }

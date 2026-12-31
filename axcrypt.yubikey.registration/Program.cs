@@ -1,7 +1,5 @@
+using AxCrypt.Authenticator.Fido2;
 using axcrypt.yubikey.registration.Repository.Providers;
-using axcrypt.yubikey.registration.Repository.Providers.Interface;
-using axcrypt.yubikey.registration.Services.Implementations;
-using axcrypt.yubikey.registration.Services.Interfaces;
 using axcrypt.yubikey.registration.Utility;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -18,17 +16,11 @@ builder.Services.AddMemoryCache();
 
 builder.Services.AddAppFido2(builder.Configuration);
 
-builder.Configuration.AddJsonFile("approved-security-keys.json", optional: false, reloadOnChange: true);
-builder.Services.Configure<ApprovedSecurityKeySettings>(builder.Configuration.GetSection(ApprovedSecurityKeySettings.SectionName));
-builder.Services.AddSingleton<IApprovedSecurityKeys, ApprovedSecurityKeys>();
-
-builder.Services.Configure<TestAccountSiteSettings>(builder.Configuration.GetSection(TestAccountSiteSettings.SectionName));
-builder.Services.AddHttpClient<IAccountSiteClient, TestAccountSiteClient>(client => client.Timeout = Timeout.InfiniteTimeSpan)
-    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
-
-// ---- App services ----
-builder.Services.AddScoped<IYubiKeyProvider, YubiKeyProvider>();
-builder.Services.AddScoped<IYubiKeyService, YubiKeyService>();
+// ---- Fido2AuthService library ----
+builder.Services.AddScoped<IAccountWeb, AccountWebProvider>();
+builder.Services.AddSingleton<ApprovedAuthenticators>();
+builder.Services.AddScoped<Fido2AuthRepo>();
+builder.Services.AddScoped<Fido2AuthService>();
 
 var app = builder.Build();
 

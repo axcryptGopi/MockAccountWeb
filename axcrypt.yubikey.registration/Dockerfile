@@ -13,6 +13,7 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
 COPY ["axcrypt.yubikey.registration/axcrypt.yubikey.registration.csproj", "axcrypt.yubikey.registration/"]
+COPY ["Fido2AuthService/Fido2AuthService.csproj", "Fido2AuthService/"]
 RUN dotnet restore "./axcrypt.yubikey.registration/axcrypt.yubikey.registration.csproj"
 COPY . .
 WORKDIR "/src/axcrypt.yubikey.registration"
